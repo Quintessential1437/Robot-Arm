@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Gauntlet 3D</title>
+<style>
+html,body{margin:0;height:100%;background:#02080c;overflow:hidden;font-family:"Courier New",monospace;color:#5ff}
+video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);opacity:.85}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none}
+#st{position:fixed;left:0;right:0;top:env(safe-area-inset-top,0px);padding:10px;font-size:12px;text-align:center;letter-spacing:2px;text-shadow:0 0 6px #0ff;pointer-events:none}
+#bar{position:fixed;left:0;right:0;bottom:0;padding:12px 12px calc(12px + env(safe-area-inset-bottom,0px));display:flex;gap:8px;justify-content:center}
+button{flex:1;max-width:150px;padding:13px 4px;font:bold 12px "Courier New",monospace;letter-spacing:1px;color:#5ff;background:rgba(0,40,50,.6);border:1px solid #5ff;clip-path:polygon(8px 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%,0 8px)}
+button.f{color:#fa3;border-color:#fa3;background:rgba(60,25,0,.6)}
+button:active{background:#5ff3}
+</style></head><body>
+<video id="v" playsinline muted></video>
+<div id="st">INITIALIZING…</div>
+<div id="bar"><button id="bo">PLATES</button><button id="bl">FLIP</button><button id="bf" class="f">FIRE</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js"></script>
+<script>
+const vid=document.getElementById('v'),st=document.getElementById('st');
+let W=innerWidth,H=innerHeight;
+const R=new THREE.WebGLRenderer({antialias:true,alpha:true});
+R.setPixelRatio(Math.min(devicePixelRatio||1,2));R.setSize(W,H);R.setClearColor(0,0);document.body.insertBefore(R.domElement,st);
+const FOV=60,cam=new THREE.PerspectiveCamera(FOV,W/H,.01,20);
+addEventListener('resize',()=>{W=innerWidth;H=innerHeight;R.setSize(W,H);cam.aspect=W/H;cam.updateProjectionMatrix()});
+const scene=new THREE.Scene();
+scene.add(new THREE.AmbientLight(0x88aabb,.9));
+const dl=new THREE.DirectionalLight(0xffffff,1.1);dl.position.set(.5,1,1);scene.add(dl);
+const pl=new THREE.PointLight(0x33ffff,1.2,1);pl.position.set(0,0,.1);scene.add(pl);
+const S={open:0,topen:0,tw:0,ttw:0,charge:0,beam:0,shake:0,ammo:24,energy:100,tracking:false,was:false,fs:1,cal:false,fr:0};
+document.getElementById('bo').onclick=()=>{S.topen=S.topen?0:1};
+document.getElementById('bl').onclick=()=>{S.fs*=-1};
+document.getElementById('bf').onclick=fire;
+function fire(){if(S.open<.6||S.charge>0||S.beam>0||S.ammo<=0)return;S.charge=.01}
+let px=W/2,py=H/2;
+addEventListener('pointermove',e=>{if(!S.tracking){px=e.clientX;py=e.clientY}});
+// ---- gauntlet model (local: +Y toward elbow, origin at wrist, +Z = back of hand) ----
+const L=.26,r0=.034,r1=.046,N=4,segL=L/N;
+const rad=y=>r0+(r1-r0)*Math.max(0,Math.min(1,y/L));
+const rig=new THREE.Group();scene.add(rig);
+// arm occluder: invisible, writes depth so the far half of the gauntlet hides behind the arm
+const og=new THREE.CylinderGeometry(r1*.9,r0*.9,L,24);og.translate(0,L/2,0);
+const occ=new THREE.Mesh(og,new THREE.MeshBasicMaterial({colorWrite:false}));occ.renderOrder=-1;rig.add(occ);
+// glowing core
+const cg=new THREE.CylinderGeometry(r1*.97,r0*.97,L,24,8,true);cg.translate(0,L/2,0);
+const coreM=new THREE.MeshBasicMaterial({color:0x22ffff,wireframe:true,transparent:true,opacity:.2,depthWrite:false});
+rig.add(new THREE.Mesh(cg,coreM));
+// armor plates
+const plateM=new THREE.MeshStandardMaterial({color:0x16323d,metalness:.85,roughness:.3,emissive:0x002830,side:THREE.DoubleSide});
+const edgeM=new THREE.LineBasicMaterial({color:0x55ffff});
+const plates=[];
+for(let i=0;i<N;i++){const ya=i*segL+segL/2;
+ for(let j=0;j<3;j++){const mid=j*Math.PI*2/3,len=Math.PI*2/3-.3;
+  const geo=new THREE.CylinderGeometry(rad(ya+segL*.44)+.007,rad(ya-segL*.44)+.007,segL*.88,10,1,true,mid-len/2,len);
+  const m=new THREE.Mesh(geo,plateM);m.position.y=ya;m.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo),edgeM));
+  rig.add(m);plates.push({m,i,ya,mid})}
+ const tor=new THREE.Mesh(new THREE.TorusGeometry(rad(i*segL)+.009,.0018,6,28),new THREE.MeshBasicMaterial({color:0xffaa33}));
+ tor.rotation.x=Math.PI/2;tor.position.y=i*segL;rig.add(tor)}
+// blades
+const bladeM=new THREE.MeshStandardMaterial({color:0xff9922,emissive:0x662200,metalness:.6,roughness:.4});
+const blades=[];
+for(let i=0;i<N-1;i++)for(const s of[-1,1]){const y=(i+1)*segL-segL*.3;
+ const gr=new THREE.Group();gr.position.set(s*(rad(y)+.012),y,0);
+ const bg=new THREE.BoxGeometry(.035,.004,.03);bg.translate(s*.0175,0,0);gr.add(new THREE.Mesh(bg,bladeM));rig.add(gr);blades.push({gr,s})}
+// dorsal HUD screen
+const hc=document.createElement('canvas');hc.width=hc.height=256;const hx=hc.getContext('2d');
+const tex=new THREE.CanvasTexture(hc);
+const scr=new THREE.Mesh(new THREE.PlaneGeometry(.048,.048),new THREE.MeshBasicMaterial({map:tex,transparent:true}));
+scr.position.y=L*.3;rig.add(scr);
+function hud(){hx.clearRect(0,0,256,256);hx.fillStyle='rgba(0,25,35,.92)';hx.fillRect(0,0,256,256);hx.strokeStyle='#5ff';hx.lineWidth=5;hx.strokeRect(4,4,248,248);
+ hx.fillStyle='#5ff';hx.font='bold 28px Courier New';hx.fillText('MK-ARM',16,42);hx.font='22px Courier New';
+ hx.fillText('PWR '+Math.round(S.energy)+'%',16,88);hx.fillText('RDS '+S.ammo,16,122);hx.fillText('PLT '+Math.round(S.open*100)+'%',16,156);
+ hx.fillStyle='#fa3';hx.fillRect(16,190,S.energy/100*224,18);hx.strokeStyle='#fa3';hx.strokeRect(16,190,224,18);tex.needsUpdate=true}
+// emitter + beam
+const emM=new THREE.MeshBasicMaterial({color:0xccffff});
+const em=new THREE.Mesh(new THREE.SphereGeometry(.012,14,14),emM);em.position.set(0,-.012,-.012);rig.add(em);
+const ring=new THREE.Mesh(new THREE.TorusGeometry(r0+.012,.003,8,28),new THREE.MeshBasicMaterial({color:0x55ffff}));ring.rotation.x=Math.PI/2;ring.position.y=-.006;rig.add(ring);
+const bg2=new THREE.CylinderGeometry(.012,.022,3,14,1,true);bg2.translate(0,-1.5,0);
+const beam=new THREE.Mesh(bg2,new THREE.MeshBasicMaterial({color:0xffaa33,transparent:true,opacity:.85,blending:THREE.AdditiveBlending,depthWrite:false}));
+beam.visible=false;beam.position.set(0,-.012,-.012);rig.add(beam);
+// ---- tracking pose ----
+const tp=new THREE.Vector3(0,0,-.6),tq=new THREE.Quaternion();
+rig.position.copy(tp);
+function ray(sx,sy,dz){const v=new THREE.Vector3(sx/W*2-1,-(sy/H*2-1),.5).unproject(cam).sub(cam.position).normalize();return v.multiplyScalar(dz/-v.z)}
+const fpx=()=>(H/2)/Math.tan(FOV/2*Math.PI/180);
+function basis(a,dors){const y=a.clone().normalize(),z=dors.clone().sub(y.clone().multiplyScalar(dors.dot(y))).normalize(),x=y.clone().cross(z);
+ return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x,y,z))}
+// ---- loop ----
+const clk=new THREE.Clock();
+function loop(){
+ const t=clk.getElapsedTime();S.fr++;
+ if(!S.tracking){ // demo pose: follow finger, slowly roll to show the wrap
+  tp.copy(ray(px,py,.55));tq.copy(basis(new THREE.Vector3(.55,.8,.1),new THREE.Vector3(Math.sin(t*.8),.0,Math.cos(t*.8))));S.ttw=.5+.5*Math.sin(t*.8)}
+ rig.position.lerp(tp,S.tracking?.65:.3);rig.quaternion.slerp(tq,S.tracking?.55:.3);
+ S.open+=(S.topen-S.open)*.16;S.tw+=(S.ttw-S.tw)*.2;
+ const e=S.open*S.open*(3-2*S.open);
+ plates.forEach(p=>p.m.position.set(Math.sin(p.mid)*e*.026,p.ya+e*(p.i-1.5)*.014,Math.cos(p.mid)*e*.026));
+ blades.forEach(b=>{b.gr.rotation.z=b.s*(1-S.tw)*Math.PI/2});
+ scr.position.z=r1+.02+e*.03;scr.position.y=L*.3+e*(.3-.7)*.014;
+ coreM.opacity=.15+.5*e+.1*Math.sin(t*6);
+ ring.rotation.z=t*2;
+ if(S.charge>0){S.charge+=.035;em.scale.setScalar(1+S.charge*2.2);emM.color.set(0xffaa33);pl.color.set(0xffaa33);if(S.charge>1){S.charge=0;S.beam=1;S.shake=1;S.ammo--;S.energy=Math.max(0,S.energy-6)}}
+ else{em.scale.setScalar(1+S.beam*2);emM.color.set(S.beam>0?0xffffff:0xccffff);pl.color.set(0x33ffff)}
+ if(S.beam>0){S.beam-=.04;beam.visible=S.beam>0;beam.scale.set(S.beam*1.5+.3,1,S.beam*1.5+.3)}else beam.visible=false;
+ S.shake*=.88;rig.position.x+=(Math.random()-.5)*S.shake*.01;rig.position.y+=(Math.random()-.5)*S.shake*.01;
+ S.energy=Math.min(100,S.energy+.03);
+ if(S.fr%6==0)hud();
+ R.render(scene,cam);requestAnimationFrame(loop)}
+loop();
+// ---- camera + hand tracking ----
+async function init(){
+ try{const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:640,height:480},audio:false});
+  vid.srcObject=s;await vid.play();st.textContent='CAMERA ONLINE · LOADING TRACKER…'}
+ catch(e){st.textContent='NO CAMERA · DEMO MODE — drag to move';return}
+ try{
+  if(!window.Hands)throw 0;
+  const h=new Hands({locateFile:f=>'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/'+f});
+  h.setOptions({maxNumHands:1,modelComplexity:0,minDetectionConfidence:.55,minTrackingConfidence:.5});
+  h.onResults(r=>{
+   const l=r.multiHandLandmarks&&r.multiHandLandmarks[0],lw=r.multiHandWorldLandmarks&&r.multiHandWorldLandmarks[0];if(!l||!lw)return;
+   if(!S.tracking){S.tracking=true;st.textContent='ARM LOCKED · PALM OPEN = PLATES · SHOW BACK OF HAND = BLADES · FIST = FIRE · tap FLIP if reversed'}
+   const w3=i=>new THREE.Vector3(-lw[i].x,-lw[i].y,-lw[i].z);
+   const fwd=w3(9).sub(w3(0)),a=fwd.clone().negate(),across=w3(17).sub(w3(5));
+   let n=fwd.clone().cross(across).normalize();
+   let c=0;[[8,6],[12,10],[16,14],[20,18]].forEach(([p,q])=>{if(Math.hypot(l[p].x-l[0].x,l[p].y-l[0].y)>Math.hypot(l[q].x-l[0].x,l[q].y-l[0].y)*1.1)c++});
+   if(!S.cal&&c>=3){S.fs=n.z>0?-1:1;S.cal=true} // first open palm faces the camera, so the back of the hand points away
+   n.multiplyScalar(S.fs);
+   tq.copy(basis(a,n));
+   const vw=vid.videoWidth||640,vh=vid.videoHeight||480,sc=Math.max(W/vw,H/vh),ox=(W-vw*sc)/2,oy=(H-vh*sc)/2;
+   const X=i=>W-(l[i].x*vw*sc+ox),Y=i=>l[i].y*vh*sc+oy;
+   const pxLen=Math.hypot(X(0)-X(9),Y(0)-Y(9));
+   const dz=Math.max(.2,Math.min(2,fpx()*fwd.length()/Math.max(pxLen,1)));
+   tp.copy(ray(X(0),Y(0),dz));
+   S.ttw=Math.max(0,Math.min(1,(n.z-.2)/.6));
+   if(c>=3){S.topen=1;S.was=true}
+   else if(c<=1){if(S.was&&S.open>.6){fire();S.was=false}else if(!S.was&&S.charge==0)S.topen=0}
+  });
+  let busy=false;
+  (function lp(){if(!busy&&vid.readyState>=2){busy=true;h.send({image:vid}).catch(()=>{}).finally(()=>{busy=false})}requestAnimationFrame(lp)})();
+  setTimeout(()=>{if(!S.tracking)st.textContent='TRACKER OFFLINE · DEMO MODE — drag to move, use buttons'},8000);
+ }catch(e){st.textContent='TRACKER UNAVAILABLE · DEMO MODE — drag to move, use buttons'}}
+init();
+</script></body></html>
